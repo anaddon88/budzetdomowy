@@ -442,6 +442,11 @@ function renderSettle(st){
       </div>
     </div>` : "";
 
+  const MN=["sty","lut","mar","kwi","maj","cze","lip","sie","wrz","paź","lis","gru"];
+  const diag=`<details style="margin-top:12px;font-size:11px;color:${C.mut}"><summary style="cursor:pointer">🔍 Jak policzono dług</summary>
+    <div style="margin-top:8px">${st.rows.map(r=>`<div style="display:flex;justify-content:space-between;padding:3px 0;border-top:1px solid ${C.bdr}"><span>${MN[r.m]} ${r.y}: ${s.names[0]} ${fmt(r.a)} / ${s.names[1]} ${fmt(r.b)}${r.old?` (pominięto cykl.: ${r.old})`:""}</span><b style="color:${r.res>0?C.inc:C.exp}">${r.res>0?"+":""}${fmt(r.res)}</b></div>`).join("")}
+    <div style="padding-top:6px">Suma miesięcy: <b>${fmt(st.owed)}</b> (+ = ${s.names[1]} wisi ${s.names[0]})</div>
+    <div>Spłaty: ${s.names[0]} → ${s.names[1]} ${fmt(st.p1rep)}, ${s.names[1]} → ${s.names[0]} ${fmt(st.p2rep)}</div></div></details>`;
   const repHistory = st.monthReps.length>0 ? `
     <div style="border-top:1px solid ${C.bdr};padding-top:12px;margin-top:12px">
       <div style="font-size:12px;font-weight:600;color:${C.mut};margin-bottom:8px">Historia spłat</div>
@@ -456,7 +461,7 @@ function renderSettle(st){
 
   return `<div class="card">
     <div style="font-weight:700;font-size:13px;margin-bottom:12px">⚖️ Rozliczenie wydatków</div>
-    ${bars}${sharedNote}${verdict}${repForm}${repHistory}
+    ${bars}${sharedNote}${verdict}${repForm}${repHistory}${diag}
   </div>`;
 }
 
@@ -810,13 +815,13 @@ function calcSettlement(filtered){
   const upTo = Math.max(s.fY*12+s.fM, cy*12+cm);
   const keys=new Set(s.txs.map(t=>t.year*12+t.month));
   for(let k=cy*12+cm;k<=upTo;k++) keys.add(k);
-  let cum=0;
-  keys.forEach(k=>{
+  let cum=0; const rows=[];
+  [...keys].sort((x,y)=>x-y).forEach(k=>{
     if(k>upTo) return;
     const y=Math.floor(k/12), m=k%12;
     const mt=[...s.txs.filter(t=>t.year===y&&t.month===m), ...virtualRecFor(y,m)];
     const a=sum(mt,PERSONS[0]), b=sum(mt,PERSONS[1]);
-    cum+=a-(a+b)/2;
+    cum+=a-(a+b)/2; rows.push({y,m,a:R2(a),b:R2(b),res:R2(a-(a+b)/2),n:mt.length,old:mt.filter(oldRec).length,ex:mt.filter(t=>t.type==="expense"&&!inScope(t)).length});
   });
   const p1rep=R2(s.reps.filter(r=>r.from===PERSONS[0]).reduce((a,r)=>a+r.amount,0));
   const p2rep=R2(s.reps.filter(r=>r.from===PERSONS[1]).reduce((a,r)=>a+r.amount,0));
@@ -827,7 +832,7 @@ function calcSettlement(filtered){
   const after=Math.abs(netBal);
   const allReps=[...s.reps].sort((a,b)=>b.id-a.id);
   return {p1o,p2o,total,p1paid:p1o,p2paid:p2o,after,debtor,creditor,debtorP,monthRes,
-    owed:R2(cum), p1rep,p2rep,repTotal:R2(p1rep+p2rep),monthReps:allReps,maxPaid:Math.max(p1o,p2o,1)};
+    owed:R2(cum),rows, p1rep,p2rep,repTotal:R2(p1rep+p2rep),monthReps:allReps,maxPaid:Math.max(p1o,p2o,1)};
 }
 
 // ── Actions ───────────────────────────────────────────────────────────────────
