@@ -798,11 +798,14 @@ function virtualRecFor(y,m){
 
 // Rozliczenie: JEDNO saldo narastające od początku do dziś (lub do oglądanego miesiąca, jeśli jest późniejszy).
 // Spłaty liczą się wszystkie, niezależnie od oglądanego miesiąca.
+const SETTLE_START={y:2026,m:7};
 function calcSettlement(filtered){
   const s = STATE;
   const R2 = x => Math.round(x*100)/100;
   const n=new Date(), cy=n.getFullYear(), cm=n.getMonth();
-  const oldRec = t => !!t.recurringKey && (t.year<cy||(t.year===cy&&t.month<cm));
+  // Rozliczenie liczone od sierpnia 2026 (wcześniejsze miesiące i spłaty są pomijane)
+  const startK=SETTLE_START.y*12+SETTLE_START.m;
+  const oldRec = t => (t.year*12+t.month)<startK;
   const inScope = t => t.type==="expense" && !t.excludeFromSettlement && !oldRec(t) && (Array.isArray(s.excl)?!s.excl.includes(t.category):true);
   const sum = (arr,p) => arr.filter(t=>t.person===p&&inScope(t)).reduce((a,t)=>a+t.amount,0);
 
@@ -823,8 +826,9 @@ function calcSettlement(filtered){
     const a=sum(mt,PERSONS[0]), b=sum(mt,PERSONS[1]);
     cum+=a-(a+b)/2; rows.push({y,m,a:R2(a),b:R2(b),res:R2(a-(a+b)/2),n:mt.length,old:mt.filter(oldRec).length,ex:mt.filter(t=>t.type==="expense"&&!inScope(t)).length});
   });
-  const p1rep=R2(s.reps.filter(r=>r.from===PERSONS[0]).reduce((a,r)=>a+r.amount,0));
-  const p2rep=R2(s.reps.filter(r=>r.from===PERSONS[1]).reduce((a,r)=>a+r.amount,0));
+  const repsIn=s.reps.filter(r=>{const d=(r.date||'').slice(0,7).split('-').map(Number);const k=d[0]?d[0]*12+d[1]-1:r.year*12+r.month;return k>=startK;});
+  const p1rep=R2(repsIn.filter(r=>r.from===PERSONS[0]).reduce((a,r)=>a+r.amount,0));
+  const p2rep=R2(repsIn.filter(r=>r.from===PERSONS[1]).reduce((a,r)=>a+r.amount,0));
   const netBal=R2(cum - p2rep + p1rep);   // >0: Sebastian(osoba 2) wisi Magdzie(osobie 1)
   const debtor  = netBal>0 ? s.names[1] : s.names[0];
   const debtorP = netBal>0 ? PERSONS[1]  : PERSONS[0];
