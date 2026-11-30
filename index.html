@@ -153,21 +153,13 @@ function render(){
 
   const dbFiltered = s.txs.filter(t=>t.month===s.fM&&t.year===s.fY);
   // Add virtual recurring transactions not yet in DB
-  const virtualRec = s.recurring.filter(r=>r.active).map(r=>{
-    const key=`rec_${r.id}_${s.fY}_${s.fM}`;
-    const exists=s.txs.find(t=>t.recurringKey===key);
-    if(exists) return null;
-    return {id:`virtual_${key}`,recurringKey:key,recurringId:r.id,type:"expense",amount:+r.amount,category:r.category,person:r.person,description:r.name,day:r.day||1,month:s.fM,year:s.fY,excludeFromSettlement:!!r.excludeFromSettlement};
-  }).filter(Boolean);
-  const filtered = [...dbFiltered, ...virtualRec];
+  const filtered = [...dbFiltered, ...virtualRecFor(s.fY,s.fM)];
   const settle = calcSettlement(filtered);
   const cd = catData(filtered);
   const tot = totals(filtered);
 
-  // adjusted balance
-  const monthRepsAll = s.reps.filter(r=>r.month===s.fM&&r.year===s.fY);
-  const repaidAll = settle ? monthRepsAll.filter(r=>r.from===settle.debtorP).reduce((a,r)=>a+r.amount,0) : 0;
-  const adjBal = (tot.inc - tot.exp) + repaidAll;
+  // bilans łączny: spłaty między osobami się znoszą, więc nie korygują sumy
+  const adjBal = tot.inc - tot.exp;
 
   const syncCol = {connected:C.inc,offline:C.exp,connecting:C.mut}[s.syncStatus]||C.mut;
   const syncLbl = {connected:"Zsynchronizowano",offline:"Brak połączenia",connecting:"Łączenie…"}[s.syncStatus]||"";
@@ -425,16 +417,12 @@ function renderSettle(st){
   if(st.after < 0.01){
     verdict = `<div style="padding:10px;border-radius:12px;background:#14532d33;border:1px solid #22c55e44;text-align:center;font-size:13px;font-weight:600;color:${C.inc};margin-bottom:12px">✅ Rozliczenie wyrównane</div>`;
   } else {
-    const prevNote = st.hasPrevDebt ? `
-      <div style="display:flex;justify-content:space-between;font-size:11px;color:${C.mut};padding:4px 0;border-top:1px solid ${C.bdr};margin-top:6px">
-        <span>Z poprzednich miesięcy:</span><span style="color:${Math.abs(st.prevBal)>0.01?(st.prevBal>0?C.exp:C.inc):C.mut}">${st.prevBal>0?"+":"-"}${fmt(Math.abs(st.prevBal))}</span>
-      </div>` : "";
-    const repLines = st.repaid>0 ? `
-      <div style="display:flex;justify-content:space-between;font-size:11px;color:${C.inc};padding:4px 0">
-        <span>Spłacono w tym miesiącu:</span><span>- ${fmt(st.repaid)}</span>
-      </div>` : "";
+    const row=(l,v,c)=>`<div style="display:flex;justify-content:space-between;font-size:11px;color:${C.mut};padding:4px 0;border-top:1px solid ${C.bdr}"><span>${l}</span><span style="color:${c}">${v}</span></div>`;
+    const mr=st.monthRes, who=mr>0?s.names[1]:s.names[0], whom=mr>0?s.names[0]:s.names[1];
+    const prevNote = Math.abs(mr)>0.005 ? row(`Ten miesiąc: ${who} → ${whom}`,fmt(Math.abs(mr)),C.exp) : "";
+    const repLines = st.repTotal>0 ? row("Dotychczasowe spłaty łącznie",fmt(st.repTotal),C.inc) : "";
     verdict = `<div style="padding:12px 14px;border-radius:12px;background:linear-gradient(135deg,#1e3a5f,#1e293b);border:1px solid ${C.acc}44;margin-bottom:12px">
-      <div style="font-size:11px;color:${C.mut};text-align:center;margin-bottom:4px">Do wyrównania</div>
+      <div style="font-size:11px;color:${C.mut};text-align:center;margin-bottom:4px">Do wyrównania (łącznie, narastająco)</div>
       <div style="font-size:15px;font-weight:700;color:${C.acc};text-align:center;margin-bottom:8px">${st.debtor} → ${st.creditor}</div>
       ${prevNote}${repLines}
       <div style="font-size:24px;font-weight:800;color:#fff;text-align:center;margin-top:6px">${fmt(st.after)}</div>
@@ -457,7 +445,7 @@ function renderSettle(st){
   const repHistory = st.monthReps.length>0 ? `
     <div style="border-top:1px solid ${C.bdr};padding-top:12px;margin-top:12px">
       <div style="font-size:12px;font-weight:600;color:${C.mut};margin-bottom:8px">Historia spłat</div>
-      ${st.monthReps.sort((a,b)=>b.id-a.id).map(r=>{
+      ${st.monthReps.slice(0,15).map(r=>{
         const fi=PERSONS.indexOf(r.from); const fn=fi>=0?s.names[fi]:r.from; const tn=s.names[fi===0?1:0];
         return `<div style="display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-radius:8px;background:${C.bg};margin-bottom:6px">
           <div style="font-size:12px"><b style="color:${C.inc}">${fn}</b><span style="color:${C.mut}"> → </span><b>${tn}</b><span style="font-size:10px;color:${C.mut};margin-left:6px">${r.date}</span></div>
@@ -792,49 +780,54 @@ function catData(filtered){
   return Object.entries(m).map(([name,v])=>({name,v})).sort((a,b)=>b.v-a.v);
 }
 
+// Wirtualne opłaty cykliczne (jeszcze nie zapisane w bazie) dla danego miesiąca
+function virtualRecFor(y,m){
+  const n=new Date();
+  if(y<n.getFullYear()||(y===n.getFullYear()&&m<n.getMonth())) return [];
+  return (STATE.recurring||[]).filter(r=>r.active).map(r=>{
+    const key=`rec_${r.id}_${y}_${m}`;
+    if(STATE.txs.find(t=>t.recurringKey===key)) return null;
+    return {id:`virtual_${key}`,recurringKey:key,recurringId:r.id,type:"expense",amount:+r.amount,category:r.category,person:r.person,description:r.name,day:r.day||1,month:m,year:y,excludeFromSettlement:!!r.excludeFromSettlement};
+  }).filter(Boolean);
+}
+
+// Rozliczenie: JEDNO saldo narastające od początku do dziś (lub do oglądanego miesiąca, jeśli jest późniejszy).
+// Spłaty liczą się wszystkie, niezależnie od oglądanego miesiąca.
 function calcSettlement(filtered){
   const s = STATE;
-  const inScope = t => !t.excludeFromSettlement && (Array.isArray(s.excl)?!s.excl.includes(t.category):true);
-  const p1o=filtered.filter(t=>t.type==="expense"&&t.person===PERSONS[0]&&inScope(t)).reduce((a,t)=>a+t.amount,0);
-  const p2o=filtered.filter(t=>t.type==="expense"&&t.person===PERSONS[1]&&inScope(t)).reduce((a,t)=>a+t.amount,0);
-  const total=p1o+p2o;
-  const fair=total/2;
-  const p1bal=p1o-fair; // >0 = p2 owes p1, <0 = p1 owes p2
+  const R2 = x => Math.round(x*100)/100;
+  const n=new Date(), cy=n.getFullYear(), cm=n.getMonth();
+  const oldRec = t => !!t.recurringKey && (t.year<cy||(t.year===cy&&t.month<cm));
+  const inScope = t => t.type==="expense" && !t.excludeFromSettlement && !oldRec(t) && (Array.isArray(s.excl)?!s.excl.includes(t.category):true);
+  const sum = (arr,p) => arr.filter(t=>t.person===p&&inScope(t)).reduce((a,t)=>a+t.amount,0);
 
-  // Current month repayments
-  const monthReps=s.reps.filter(r=>r.month===s.fM&&r.year===s.fY);
-  const p1rep=monthReps.filter(r=>r.from===PERSONS[0]).reduce((a,r)=>a+r.amount,0);
-  const p2rep=monthReps.filter(r=>r.from===PERSONS[1]).reduce((a,r)=>a+r.amount,0);
+  // oglądany miesiąc (paski + wynik miesiąca)
+  const p1o=R2(sum(filtered,PERSONS[0])), p2o=R2(sum(filtered,PERSONS[1]));
+  const total=R2(p1o+p2o);
+  const monthRes=R2(p1o-(p1o+p2o)/2); // >0: druga osoba jest winna pierwszej za ten miesiąc
 
-  // Cumulative debt from ALL previous months (expenses - repayments across all history)
-  // For each past month: calculate net balance and sum them up
-  const allMonthKeys = [...new Set(s.txs.map(t=>`${t.year}-${t.month}`).concat(s.reps.map(r=>`${r.year}-${r.month}`)))];
-  let prevBal = 0;
-  allMonthKeys.forEach(key=>{
-    const [y,m] = key.split("-").map(Number);
-    if(y>s.fY||(y===s.fY&&m>=s.fM)) return; // skip current and future months
-    const mTxs = s.txs.filter(t=>t.year===y&&t.month===m);
-    const mReps = s.reps.filter(r=>r.year===y&&r.month===m);
-    const mp1o = mTxs.filter(t=>t.type==="expense"&&t.person===PERSONS[0]&&inScope(t)).reduce((a,t)=>a+t.amount,0);
-    const mp2o = mTxs.filter(t=>t.type==="expense"&&t.person===PERSONS[1]&&inScope(t)).reduce((a,t)=>a+t.amount,0);
-    const mTotal = mp1o+mp2o;
-    const mFair = mTotal/2;
-    const mp1bal = mp1o - mFair;
-    const mp1rep = mReps.filter(r=>r.from===PERSONS[0]).reduce((a,r)=>a+r.amount,0);
-    const mp2rep = mReps.filter(r=>r.from===PERSONS[1]).reduce((a,r)=>a+r.amount,0);
-    prevBal += mp1bal - mp2rep + mp1rep;
+  // limit: do dziś albo do oglądanego miesiąca (jeśli przyszły)
+  const upTo = Math.max(s.fY*12+s.fM, cy*12+cm);
+  const keys=new Set(s.txs.map(t=>t.year*12+t.month));
+  for(let k=cy*12+cm;k<=upTo;k++) keys.add(k);
+  let cum=0;
+  keys.forEach(k=>{
+    if(k>upTo) return;
+    const y=Math.floor(k/12), m=k%12;
+    const mt=[...s.txs.filter(t=>t.year===y&&t.month===m), ...virtualRecFor(y,m)];
+    const a=sum(mt,PERSONS[0]), b=sum(mt,PERSONS[1]);
+    cum+=a-(a+b)/2;
   });
-
-  // Total net balance = previous months + current month
-  const netBal = prevBal + p1bal - p2rep + p1rep;
+  const p1rep=R2(s.reps.filter(r=>r.from===PERSONS[0]).reduce((a,r)=>a+r.amount,0));
+  const p2rep=R2(s.reps.filter(r=>r.from===PERSONS[1]).reduce((a,r)=>a+r.amount,0));
+  const netBal=R2(cum - p2rep + p1rep);   // >0: Sebastian(osoba 2) wisi Magdzie(osobie 1)
   const debtor  = netBal>0 ? s.names[1] : s.names[0];
   const debtorP = netBal>0 ? PERSONS[1]  : PERSONS[0];
   const creditor= netBal>0 ? s.names[0]  : s.names[1];
-  const raw=Math.abs(p1bal - p2rep + p1rep); // current month only
   const after=Math.abs(netBal);
-  const repaid=netBal>0 ? p2rep : p1rep;
-  const hasPrevDebt = Math.abs(prevBal) > 0.01;
-  return {p1o,p2o,total,p1paid:p1o,p2paid:p2o,raw,after,debtor,creditor,debtorP,repaid,monthReps,maxPaid:Math.max(p1o,p2o,1),prevBal,hasPrevDebt};
+  const allReps=[...s.reps].sort((a,b)=>b.id-a.id);
+  return {p1o,p2o,total,p1paid:p1o,p2paid:p2o,after,debtor,creditor,debtorP,monthRes,
+    owed:R2(cum), p1rep,p2rep,repTotal:R2(p1rep+p2rep),monthReps:allReps,maxPaid:Math.max(p1o,p2o,1)};
 }
 
 // ── Actions ───────────────────────────────────────────────────────────────────
@@ -879,7 +872,7 @@ function toggleExclude(id){
 
 function addRepayment(){
   const amt=+STATE.repAmt; if(!amt||amt<=0) return;
-  const r={id:Date.now(),amount:amt,from:STATE.repFrom,date:new Date().toISOString().slice(0,10),month:STATE.fM,year:STATE.fY};
+  const r={id:Date.now(),amount:amt,from:STATE.repFrom,date:new Date().toISOString().slice(0,10),month:new Date().getMonth(),year:new Date().getFullYear()};
   fbSet(`repayments/${r.id}`,r); setState({repAmt:""});
 }
 
@@ -965,7 +958,7 @@ function injectRecurringAllMonths(rec){
   const now = new Date();
   const curY = now.getFullYear(), curM = now.getMonth();
   rec.filter(r=>r.active).forEach(r=>{
-    for(let i=0; i<=12; i++){
+    for(let i=0; i<=0; i++){
       const d = new Date(curY, curM-i, 1);
       const y = d.getFullYear(), m = d.getMonth();
       const key = `rec_${r.id}_${y}_${m}`;
